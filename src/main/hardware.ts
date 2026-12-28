@@ -31,8 +31,8 @@ interface CpuSensors {
 }
 
 let previousCpuTimes = readCpuTimes()
-let cpuSensorSupport: boolean | undefined
 let cpuSensorSampleAt = 0
+let cpuSensorCooldownUntil = 0
 let cpuSensors: CpuSensors = { temperature: null, power: null }
 let gpuInFlight: Promise<HardwareMetrics['gpu']> | null = null
 
@@ -93,8 +93,9 @@ function getGpu(): Promise<HardwareMetrics['gpu']> {
 }
 
 async function readCpuSensors(): Promise<CpuSensors> {
-  if (cpuSensorSupport === false) return cpuSensors
-  if (cpuSensorSupport === true && Date.now() - cpuSensorSampleAt < 5000) return cpuSensors
+  const now = Date.now()
+  // 采样间隔 5 秒；无传感器时冷却 60 秒后重试，避免永久禁用（例如 LibreHardwareMonitor 稍后启动）。
+  if (now - cpuSensorSampleAt < 5000 || now < cpuSensorCooldownUntil) return cpuSensors
 
   const script = [
     "$ErrorActionPreference='SilentlyContinue'",
@@ -110,10 +111,10 @@ async function readCpuSensors(): Promise<CpuSensors> {
     )
     cpuSensorSampleAt = Date.now()
     if (!stdout.trim()) {
-      cpuSensorSupport = false
+      cpuSensorCooldownUntil = Date.now() + 60_000
+      cpuSensors = { temperature: null, power: null }
       return cpuSensors
     }
-    cpuSensorSupport = true
     const entries = JSON.parse(stdout) as Array<{ Name?: string; Type?: string; Value?: number }> | { Name?: string; Type?: string; Value?: number }
     const sensors = Array.isArray(entries) ? entries : [entries]
     const next: CpuSensors = { temperature: null, power: null }
@@ -125,7 +126,8 @@ async function readCpuSensors(): Promise<CpuSensors> {
     }
     cpuSensors = next
   } catch {
-    cpuSensorSupport = false
+    cpuSensorSampleAt = Date.now()
+    cpuSensorCooldownUntil = Date.now() + 60_000
   }
   return cpuSensors
 }

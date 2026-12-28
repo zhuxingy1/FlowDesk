@@ -230,18 +230,20 @@ export async function initClipboard(window: BrowserWindow, userDataPath: string)
     })
     listenerProcess.on('error', () => {
       listening = false
-      window.webContents.send('clipboard:status', false)
+      if (!window.isDestroyed()) window.webContents.send('clipboard:status', false)
     })
     listenerProcess.on('exit', () => {
       listening = false
-      window.webContents.send('clipboard:status', false)
+      if (!window.isDestroyed()) window.webContents.send('clipboard:status', false)
     })
     listening = true
   } catch {
     listening = false
   }
-  window.webContents.send('clipboard:status', listening)
-  sendHistory(window)
+  if (!window.isDestroyed()) {
+    window.webContents.send('clipboard:status', listening)
+    sendHistory(window)
+  }
 }
 
 export function getClipboardHistory() {

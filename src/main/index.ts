@@ -290,10 +290,14 @@ async function pickDesktopItems(kind: 'file' | 'folder'): Promise<DesktopItem[]>
   })
   if (result.canceled) return []
   const items = await Promise.all(result.filePaths.map(async (path) => {
-    const stats = await fs.stat(path)
-    return describeDesktopItem(`custom:${path}`, basename(path), path, stats.isDirectory(), stats.mtimeMs)
+    try {
+      const stats = await fs.stat(path)
+      return describeDesktopItem(`custom:${path}`, basename(path), path, stats.isDirectory(), stats.mtimeMs)
+    } catch {
+      return null
+    }
   }))
-  return items
+  return items.filter((item): item is DesktopItem => item !== null)
 }
 
 async function openLocalPath(path: string) {
