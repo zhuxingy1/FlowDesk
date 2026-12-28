@@ -136,6 +136,16 @@ function formatHardwareValue(value: number | null, unit: string, fractionDigits 
   return value === null ? '—' : `${value.toFixed(fractionDigits)}${unit}`
 }
 
+function buildSparklinePoints(values: number[], width: number, height: number) {
+  if (values.length === 0) return ''
+  const step = values.length > 1 ? width / (values.length - 1) : 0
+  return values.map((value, index) => {
+    const x = values.length > 1 ? index * step : width / 2
+    const y = height - (Math.max(0, Math.min(100, value)) / 100) * (height - 2) - 1
+    return `${x.toFixed(1)},${y.toFixed(1)}`
+  }).join(' ')
+}
+
 function displayName(name: string, kind: DesktopItem['kind']) {
   if (kind === 'folder') return name
   return name.replace(/\.[^.]+$/, '')
@@ -327,6 +337,7 @@ export default function App() {
   const [clipboardClearArmed, setClipboardClearArmed] = useState(false)
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [hardwareMetrics, setHardwareMetrics] = useState<HardwareMetrics | null>(null)
+  const [hardwareHistory, setHardwareHistory] = useState<{ cpu: number[]; gpu: number[] }>({ cpu: [], gpu: [] })
   const clipboardSearchRef = useRef<HTMLInputElement>(null)
   const clipboardListRef = useRef<HTMLDivElement>(null)
   const [toast, setToast] = useState<{ message: string; action?: ToastAction } | null>(null)
@@ -425,13 +436,20 @@ export default function App() {
     if (!hardwareOpen) return
     let cancelled = false
     let timer = 0
+    setHardwareHistory({ cpu: [], gpu: [] })
 
     const sample = async () => {
       const api = window.desktopShell
       if (!api) return
       try {
         const metrics = await api.getHardwareMetrics()
-        if (!cancelled) setHardwareMetrics(metrics)
+        if (!cancelled) {
+          setHardwareMetrics(metrics)
+          setHardwareHistory((current) => ({
+            cpu: metrics.cpu.usage === null ? current.cpu : [...current.cpu, metrics.cpu.usage].slice(-30),
+            gpu: metrics.gpu.usage === null ? current.gpu : [...current.gpu, metrics.gpu.usage].slice(-30)
+          }))
+        }
       } catch {
         if (!cancelled) setHardwareMetrics(null)
       }
@@ -2330,6 +2348,17 @@ export default function App() {
                       <span className="hardware-metric-label"><Zap size={12} />功耗</span>
                       <strong>{formatHardwareValue(power, ' W', 1)}</strong>
                     </div>
+                  </div>
+                  <div className="hardware-trend" aria-label={`${group.label} 占用率趋势`}>
+                    <span className="hardware-trend-label">近 60 秒</span>
+                    <svg className="hardware-trend-svg" viewBox="0 0 200 32" preserveAspectRatio="none" role="img">
+                      {(() => {
+                        const points = buildSparklinePoints(hardwareHistory[group.key as 'cpu' | 'gpu'], 200, 32)
+                        return points
+                          ? <polyline points={points} fill="none" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+                          : <line x1="0" y1="31" x2="200" y2="31" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+                      })()}
+                    </svg>
                   </div>
                 </div>
               )
