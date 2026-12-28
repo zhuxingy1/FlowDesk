@@ -1,0 +1,46 @@
+{
+  "name": "flowdesk",
+  "version": "0.1.0",
+  "description": "A customizable Windows desktop shell built with Electron and React",
+  "license": "MIT",
+  "author": "zhuxingy1",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zhuxingy1/FlowDesk.git"
+  },
+  "homepage": "https://github.com/zhuxingy1/FlowDesk#readme",
+  "keywords": [
+    "electron",
+    "react",
+    "windows",
+    "desktop-shell",
+    "clipboard-history",
+    "typescript"
+  ],
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "npm run typecheck && electron-vite build",
+    "dist": "npm run build && electron-builder --win portable",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+  },
+  "dependencies": {
+    "clipboard-event": "^1.6.0",
+    "clipboard-files": "^3.0.0",
+    "lucide-react": "1.79.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "electron": "45.4.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "6.0.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.8"
+  }
+}

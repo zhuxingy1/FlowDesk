@@ -1,0 +1,8 @@
+node_modules/
+out/
+dist/
+release/
+*.log
+flowdesk-startup.log
+*.tsbuildinfo
+.DS_Store

@@ -1,0 +1,10 @@
+appId: com.flowdesk.desktop
+productName: FlowDesk
+directories:
+  output: release
+win:
+  icon: assets/flowdesk-icon.ico
+  target:
+    - portable
+portable:
+  artifactName: FlowDesk.exe
