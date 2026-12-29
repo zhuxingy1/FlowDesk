@@ -1,6 +1,6 @@
 {
   "name": "flowdesk",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "A customizable Windows desktop shell built with Electron and React",
   "license": "MIT",
   "author": "zhuxingy1",
