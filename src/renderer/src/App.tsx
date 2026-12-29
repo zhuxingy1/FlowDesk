@@ -2,22 +2,26 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState, typ
 import {
   Activity,
   AppWindow,
+  Check,
   Clipboard,
   Copy,
   CornerDownLeft,
   Cpu,
+  Download,
   Eye,
   EyeOff,
   FileText,
   Folder,
   FolderOpen,
   Globe2,
+  Grid2x2,
   GripVertical,
   HardDrive,
   Image,
   LayoutGrid,
   Link,
   LogOut,
+  Magnet,
   Maximize2,
   Minimize2,
   Minus,
@@ -34,6 +38,34 @@ import {
   Zap,
   type LucideIcon
 } from 'lucide-react'
+import { DesktopIconButton } from './DesktopIconButton'
+import {
+  GRID_PADDING_TOP,
+  ICON_HEIGHT,
+  ICON_WIDTH,
+  alignSelectedIcons,
+  arrangeIconsLayout,
+  buildIconPositions,
+  compareIconItems,
+  computeGridMetrics,
+  defaultOrganizerPrefs,
+  displayName,
+  iconSortLabels,
+  iconSortModes,
+  iconTypeLabels,
+  iconTypeRank,
+  layoutAnchorLabels,
+  layoutAnchors,
+  layoutAnchorShortLabels,
+  resolveDropPositions,
+  snapAllIconsToGrid,
+  type GridMetrics,
+  type IconLayoutAnchor,
+  type IconOrganizerPrefs,
+  type IconPosition,
+  type IconSortMode,
+  type SelectionAlignMode
+} from './icon-layout'
 
 interface ContextMenuState {
   x: number
@@ -52,11 +84,6 @@ interface DesktopNote {
   createdAt: number
   tone: 'violet' | 'amber' | 'blue' | 'mint'
   hidden: boolean
-}
-
-interface IconPosition {
-  x: number
-  y: number
 }
 
 interface IconSettings {
@@ -85,14 +112,13 @@ const noteWidth = 250
 const noteHeight = 190
 const minNoteWidth = 220
 const minNoteHeight = 150
-const iconWidth = 84
-const iconHeight = 120
 const desktopCount = 3
 const desktopIndices = [0, 1, 2]
 const notesStorageKey = 'flowdesk.desktop-notes'
 const iconSettingsStorageKey = 'flowdesk.desktop-icons'
 const activeDesktopStorageKey = 'flowdesk.active-desktop'
 const iconSortStorageKey = 'flowdesk.icon-sort'
+const iconOrganizerStorageKey = 'flowdesk.icon-organizer'
 const onboardingStorageKey = 'flowdesk.onboarding-done'
 
 interface ToastAction {
@@ -100,20 +126,6 @@ interface ToastAction {
   run: () => void
 }
 
-type IconSortMode = 'name' | 'kind' | 'time-desc' | 'time-asc'
-
-const iconSortLabels: Record<IconSortMode, string> = {
-  name: '名称',
-  kind: '类型',
-  'time-desc': '时间：新到旧',
-  'time-asc': '时间：旧到新'
-}
-
-const iconSortModes: IconSortMode[] = ['name', 'kind', 'time-desc', 'time-asc']
-
-const archiveExtensions = new Set(['.zip', '.rar', '.7z', '.tar', '.gz'])
-const applicationExtensions = new Set(['.exe', '.msi', '.bat', '.cmd'])
-const iconTypeLabels = ['文件夹', '快捷方式', '应用程序', '图片', '压缩包', '文件']
 const backgroundColors = ['#111217', '#1d2330', '#25212d', '#132521', '#2a1d1d', '#e8e6e1']
 const defaultAppearance: AppearanceInfo = {
   mode: 'wallpaper',
@@ -146,11 +158,6 @@ function buildSparklinePoints(values: number[], width: number, height: number) {
   }).join(' ')
 }
 
-function displayName(name: string, kind: DesktopItem['kind']) {
-  if (kind === 'folder') return name
-  return name.replace(/\.[^.]+$/, '')
-}
-
 function itemPathKey(path: string) {
   return path.replace(/[\\/]+$/, '').toLocaleLowerCase()
 }
@@ -166,30 +173,22 @@ function mergeCustomItems(current: DesktopItem[], additions: DesktopItem[]) {
   return merged
 }
 
-function iconTypeRank(item: DesktopItem) {
-  if (item.kind === 'folder') return 0
-  if (item.kind === 'link') return 1
-  if (applicationExtensions.has(item.extension)) return 2
-  if (item.kind === 'image') return 3
-  if (archiveExtensions.has(item.extension)) return 4
-  return 5
-}
-
-function compareIconItems(a: DesktopItem, b: DesktopItem, mode: IconSortMode) {
-  if (mode === 'kind') {
-    const typeOrder = iconTypeRank(a) - iconTypeRank(b)
-    if (typeOrder !== 0) return typeOrder
-  }
-  if (mode === 'time-desc' || mode === 'time-asc') {
-    const timeOrder = (a.modifiedAt || 0) - (b.modifiedAt || 0)
-    if (timeOrder !== 0) return mode === 'time-desc' ? -timeOrder : timeOrder
-  }
-  return displayName(a.name, a.kind).localeCompare(displayName(b.name, b.kind), 'zh-CN')
-}
-
 function loadIconSortMode(): IconSortMode {
   const stored = localStorage.getItem(iconSortStorageKey)
   return stored && Object.hasOwn(iconSortLabels, stored) ? stored as IconSortMode : 'name'
+}
+
+function loadOrganizerPrefs(): IconOrganizerPrefs {
+  try {
+    const stored = JSON.parse(localStorage.getItem(iconOrganizerStorageKey) || '{}') as Partial<IconOrganizerPrefs>
+    const snapToGrid = typeof stored.snapToGrid === 'boolean' ? stored.snapToGrid : defaultOrganizerPrefs.snapToGrid
+    const layoutAnchor = stored.layoutAnchor && Object.hasOwn(layoutAnchorLabels, stored.layoutAnchor)
+      ? stored.layoutAnchor
+      : defaultOrganizerPrefs.layoutAnchor
+    return { snapToGrid, layoutAnchor }
+  } catch {
+    return { ...defaultOrganizerPrefs }
+  }
 }
 
 function loadNotes(): DesktopNote[] {
@@ -238,42 +237,6 @@ function normalizeIconSettings(value: unknown): IconSettings {
   }
 }
 
-function buildIconPositions(desktopItems: DesktopItem[], settings: IconSettings, bottomInset: number) {
-  const positions: Record<string, IconPosition> = {}
-  const occupied: IconPosition[] = []
-  const maxX = Math.max(12, window.innerWidth - iconWidth - 12)
-  const maxY = Math.max(18, window.innerHeight - iconHeight - bottomInset - 112)
-  const startX = Math.max(12, window.innerWidth - iconWidth - 18)
-  const rows = Math.max(1, Math.floor((maxY - 18) / 126) + 1)
-
-  for (const item of desktopItems) {
-    const stored = settings.positions[item.id]
-    let position: IconPosition
-    if (stored) {
-      position = {
-        x: Math.round(Math.max(12, Math.min(stored.x, maxX))),
-        y: Math.round(Math.max(18, Math.min(stored.y, maxY)))
-      }
-    } else {
-      position = { x: 12, y: 18 }
-      for (let slot = 0; slot < 1000; slot += 1) {
-        const column = Math.floor(slot / rows)
-        const row = slot % rows
-        const x = startX - column * (iconWidth + 5)
-        const y = 18 + row * 126
-        if (x < 12) break
-        if (!occupied.some((entry) => Math.abs(entry.x - x) < iconWidth && Math.abs(entry.y - y) < iconHeight)) {
-          position = { x, y }
-          break
-        }
-      }
-    }
-    positions[item.id] = position
-    occupied.push(position)
-  }
-  return positions
-}
-
 function loadIconSettings(): IconSettings[] {
   try {
     const stored = JSON.parse(localStorage.getItem(iconSettingsStorageKey) || '[]')
@@ -296,17 +259,27 @@ export default function App() {
   const [nativeIcons, setNativeIcons] = useState<Record<string, string>>({})
   const nativeIconsRef = useRef<Record<string, string>>({})
   const nativeIconRequestsRef = useRef(new Set<string>())
+  const nativeIconAttemptedRef = useRef(new Set<string>())
   const [appearance, setAppearance] = useState<AppearanceInfo>({ ...defaultAppearance })
   const [appearanceLoaded, setAppearanceLoaded] = useState(false)
   const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [bottomInset, setBottomInset] = useState(0)
+  const [viewportSize, setViewportSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
   const [loading, setLoading] = useState(true)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
-  const [draggingIconIds, setDraggingIconIds] = useState<Set<string> | null>(null)
+  const selectedIdsRef = useRef(selectedIds)
+  selectedIdsRef.current = selectedIds
   const [selectionBox, setSelectionBox] = useState<{ left: number; top: number; width: number; height: number } | null>(null)
   const [activeDesktop, setActiveDesktop] = useState(loadActiveDesktop)
   const activeDesktopRef = useRef(activeDesktop)
   const [iconsVisible, setIconsVisible] = useState<boolean[]>(() => desktopIndices.map(() => true))
+  const iconsVisibleRef = useRef(iconsVisible)
+  iconsVisibleRef.current = iconsVisible
+  const [arrangingDesktop, setArrangingDesktop] = useState<number | null>(null)
+  const arrangeTimerRef = useRef<number | undefined>(undefined)
+  const settleTimerRef = useRef<number | undefined>(undefined)
+  const dropGhostLayerRef = useRef<HTMLDivElement | null>(null)
+  const dragHintRef = useRef<HTMLDivElement | null>(null)
   const [windowState, setWindowState] = useState<WindowState>({ mode: 'fullscreen', bounds: null, maximized: false })
   const [dropActive, setDropActive] = useState(false)
   const dropDepthRef = useRef(0)
@@ -316,7 +289,19 @@ export default function App() {
   const [iconSettings, setIconSettings] = useState<IconSettings[]>(loadIconSettings)
   const iconSettingsRef = useRef(iconSettings)
   const visibleItemsRef = useRef<DesktopItem[][]>([])
+  const iconPositionsByDesktopRef = useRef<Record<string, IconPosition>[]>([])
   const [sortMode, setSortMode] = useState<IconSortMode>(loadIconSortMode)
+  const sortModeRef = useRef(sortMode)
+  sortModeRef.current = sortMode
+  const [organizerPrefs, setOrganizerPrefs] = useState<IconOrganizerPrefs>(loadOrganizerPrefs)
+  const organizerPrefsRef = useRef(organizerPrefs)
+  organizerPrefsRef.current = organizerPrefs
+  const gridMetrics = useMemo(
+    () => computeGridMetrics(viewportSize.width, viewportSize.height, bottomInset),
+    [viewportSize.width, viewportSize.height, bottomInset]
+  )
+  const gridMetricsRef = useRef<GridMetrics>(gridMetrics)
+  gridMetricsRef.current = gridMetrics
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [hoveredDockIndex, setHoveredDockIndex] = useState<number | null>(null)
   const [dockRevealed, setDockRevealed] = useState(false)
@@ -330,6 +315,8 @@ export default function App() {
   const [resizingNoteId, setResizingNoteId] = useState<string | null>(null)
   const [hiddenNotesOpen, setHiddenNotesOpen] = useState(false)
   const [clipboardOpen, setClipboardOpen] = useState(false)
+  const [clipboardPreviewEntry, setClipboardPreviewEntry] = useState<ClipboardEntry | null>(null)
+  const clipboardReturnOnSelectRef = useRef(false)
   const [clipboardHistory, setClipboardHistory] = useState<ClipboardEntry[]>([])
   const [clipboardQuery, setClipboardQuery] = useState('')
   const [clipboardActiveIndex, setClipboardActiveIndex] = useState(0)
@@ -374,17 +361,33 @@ export default function App() {
   const noteResizePendingRef = useRef<{ x: number; y: number } | null>(null)
   const iconDragRef = useRef<{
     ids: string[]
+    anchorId: string
     origins: Record<string, IconPosition>
+    otherPositions: Record<string, IconPosition>
     desktop: number
     startX: number
     startY: number
     pointerId: number
     moved: boolean
     elements: Record<string, HTMLElement>
+    allElements: Record<string, HTMLElement>
+    displacedIds: Set<string>
+    minDeltaX: number
+    maxDeltaX: number
+    minDeltaY: number
+    maxDeltaY: number
     lastDelta: { x: number; y: number }
+    targetDelta: { x: number; y: number }
+    currentDelta: { x: number; y: number }
+    currentTilt: number
+    lastFrameTime: number
+    reducedMotion: boolean
+    lastSignature: string
+    lastAlt: boolean
   } | null>(null)
   const iconDragFrameRef = useRef(0)
-  const iconDragPendingRef = useRef<{ x: number; y: number } | null>(null)
+  const iconDragPendingRef = useRef<{ x: number; y: number; altKey: boolean } | null>(null)
+  const openItemRef = useRef<(item: DesktopItem) => Promise<void>>(async () => undefined)
   const selectionRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number; additive: boolean; base: Set<string>; moved: boolean } | null>(null)
   const selectionFrameRef = useRef(0)
   const selectionPendingRef = useRef<{ x: number; y: number } | null>(null)
@@ -476,6 +479,84 @@ export default function App() {
     active?.scrollIntoView({ block: 'nearest' })
   }, [clipboardActiveIndex, clipboardOpen])
 
+  const clearDropGhosts = useCallback(() => {
+    const layer = dropGhostLayerRef.current
+    if (!layer) return
+    for (const child of Array.from(layer.children)) {
+      child.classList.remove('visible')
+    }
+  }, [])
+
+  const updateDropGhosts = useCallback((positions: IconPosition[]) => {
+    const layer = dropGhostLayerRef.current
+    if (!layer) return
+    while (layer.children.length < positions.length) {
+      const ghost = document.createElement('div')
+      ghost.className = 'icon-drop-ghost'
+      layer.appendChild(ghost)
+    }
+    const children = layer.children
+    for (let index = 0; index < children.length; index += 1) {
+      const ghost = children[index] as HTMLElement
+      if (index < positions.length) {
+        const pos = positions[index]
+        ghost.style.translate = `${pos.x}px ${pos.y}px 0px`
+        ghost.classList.add('visible')
+      } else {
+        ghost.classList.remove('visible')
+      }
+    }
+  }, [])
+
+  const updateDragHint = useCallback((visible: boolean, altHeld = false) => {
+    const pill = dragHintRef.current
+    if (!pill) return
+    if (!visible) {
+      pill.classList.remove('visible')
+      return
+    }
+    if (organizerPrefsRef.current.snapToGrid) {
+      pill.textContent = altHeld ? '自由微调（松开 Alt 恢复吸附）' : '网格吸附 · 按住 Alt 自由微调'
+    } else {
+      pill.textContent = '自由摆放 · Alt+G 开启网格吸附'
+    }
+    pill.classList.add('visible')
+  }, [])
+
+  const clearIconDragEffects = useCallback((drag: NonNullable<typeof iconDragRef.current>, restoreAll: boolean) => {
+    clearDropGhosts()
+    updateDragHint(false)
+    for (const id of drag.ids) {
+      const element = drag.elements[id]
+      if (!element) continue
+      element.classList.remove('dragging')
+      if (restoreAll) {
+        element.style.transform = ''
+        const origin = drag.origins[id]
+        if (origin) element.style.translate = `${origin.x}px ${origin.y}px 0px`
+      }
+    }
+    if (restoreAll) {
+      for (const displacedId of drag.displacedIds) {
+        const element = drag.allElements[displacedId]
+        const origin = drag.otherPositions[displacedId]
+        if (element) {
+          element.classList.remove('displaced')
+          if (origin) element.style.translate = `${origin.x}px ${origin.y}px 0px`
+        }
+      }
+      drag.displacedIds.clear()
+    }
+  }, [clearDropGhosts, updateDragHint])
+
+  const triggerArrangeAnimation = useCallback((desktop: number) => {
+    setArrangingDesktop(desktop)
+    window.clearTimeout(arrangeTimerRef.current)
+    arrangeTimerRef.current = window.setTimeout(() => {
+      setArrangingDesktop((current) => current === desktop ? null : current)
+    }, 780)
+  }, [])
+
   const cancelPointerFrames = useCallback(() => {
     if (iconDragFrameRef.current) cancelAnimationFrame(iconDragFrameRef.current)
     if (selectionFrameRef.current) cancelAnimationFrame(selectionFrameRef.current)
@@ -491,11 +572,11 @@ export default function App() {
     noteResizePendingRef.current = null
     const activeIconDrag = iconDragRef.current
     if (activeIconDrag) {
-      for (const element of Object.values(activeIconDrag.elements)) element.style.transform = ''
+      clearIconDragEffects(activeIconDrag, true)
     }
     const activeNoteDrag = dragRef.current
     if (activeNoteDrag?.element) activeNoteDrag.element.style.transform = ''
-  }, [])
+  }, [clearIconDragEffects])
 
   useEffect(() => () => cancelPointerFrames(), [cancelPointerFrames])
 
@@ -510,13 +591,14 @@ export default function App() {
     setActiveNoteId(null)
     setDraggingNoteId(null)
     setResizingNoteId(null)
-    setDraggingIconIds(null)
     iconDragRef.current = null
     selectionRef.current = null
     setSelectionBox(null)
     setContextMenu(null)
     setHiddenNotesOpen(false)
     setClipboardOpen(false)
+    setClipboardPreviewEntry(null)
+    clipboardReturnOnSelectRef.current = false
     setToast(null)
     setSwipeOffset(0)
     setSwiping(false)
@@ -534,6 +616,7 @@ export default function App() {
       return
     }
     setLoading(true)
+    nativeIconAttemptedRef.current.clear()
     try {
       const customPaths = [...new Set(iconSettingsRef.current.flatMap((settings) => settings.custom.map((item) => item.path)))]
       const [desktopItems, appearanceInfo, inset, customItems] = await Promise.all([
@@ -583,6 +666,8 @@ export default function App() {
     const unsubscribeHistory = api.onClipboardHistory(setClipboardHistory)
     const unsubscribeStatus = api.onClipboardStatus(setClipboardListening)
     const unsubscribeToggle = api.onClipboardToggle((forceOpen) => {
+      clipboardReturnOnSelectRef.current = forceOpen
+      setClipboardPreviewEntry(null)
       setClipboardOpen((open) => forceOpen || !open)
       setClipboardQuery('')
       setClipboardActiveIndex(0)
@@ -613,6 +698,26 @@ export default function App() {
   }, [sortMode])
 
   useEffect(() => {
+    localStorage.setItem(iconOrganizerStorageKey, JSON.stringify(organizerPrefs))
+  }, [organizerPrefs])
+
+  useEffect(() => {
+    let frame = 0
+    const handleResize = () => {
+      if (frame) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        setViewportSize({ width: window.innerWidth, height: window.innerHeight })
+      })
+    }
+    window.addEventListener('resize', handleResize)
+    return () => {
+      if (frame) cancelAnimationFrame(frame)
+      window.removeEventListener('resize', handleResize)
+    }
+  }, [])
+
+  useEffect(() => {
     notesRef.current = notes
     const timeout = window.setTimeout(() => {
       localStorage.setItem(notesStorageKey, JSON.stringify(notes))
@@ -622,7 +727,10 @@ export default function App() {
 
   useEffect(() => {
     iconSettingsRef.current = iconSettings
-    localStorage.setItem(iconSettingsStorageKey, JSON.stringify(iconSettings))
+    const timeout = window.setTimeout(() => {
+      localStorage.setItem(iconSettingsStorageKey, JSON.stringify(iconSettings))
+    }, 150)
+    return () => window.clearTimeout(timeout)
   }, [iconSettings])
 
   useEffect(() => {
@@ -656,19 +764,41 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'g') {
+        event.preventDefault()
+        setOrganizerPrefs((current) => {
+          const next = !current.snapToGrid
+          showToast(next ? '已开启网格吸附（按住 Alt 可自由微调）' : '已关闭网格吸附（自由摆放）')
+          return { ...current, snapToGrid: next }
+        })
+        return
+      }
+      if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault()
+        snapDesktopToGrid()
+        return
+      }
+      if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'r') {
+        event.preventDefault()
+        arrangeDesktop()
+        return
+      }
       if (event.altKey && !event.ctrlKey && !event.metaKey && ['1', '2', '3'].includes(event.key)) {
         event.preventDefault()
         selectDesktop(Number(event.key) - 1)
         return
       }
       if (event.key === 'Escape') {
+        if (clipboardPreviewEntry) {
+          setClipboardPreviewEntry(null)
+          return
+        }
         cancelPointerFrames()
         setContextMenu(null)
         setSelectedIds(new Set())
         setActiveNoteId(null)
         setDraggingNoteId(null)
         setResizingNoteId(null)
-        setDraggingIconIds(null)
         iconDragRef.current = null
         selectionRef.current = null
         setSelectionBox(null)
@@ -681,6 +811,8 @@ export default function App() {
         setIconsManagerOpen(false)
         setHiddenNotesOpen(false)
         setClipboardOpen(false)
+        setClipboardPreviewEntry(null)
+        clipboardReturnOnSelectRef.current = false
         setHardwareOpen(false)
         return
       }
@@ -744,19 +876,24 @@ export default function App() {
           const anchor = anchorId ? buttonById.get(anchorId) : undefined
           if (!anchor) nextId = desktopItems[0].id
           else {
-            const origin = { x: parseFloat(anchor.style.left), y: parseFloat(anchor.style.top) }
-            const candidates = iconButtons.flatMap((button) => {
-              if (button === anchor) return []
-              const x = parseFloat(button.style.left)
-              const y = parseFloat(button.style.top)
-              const dx = x - origin.x
-              const dy = y - origin.y
-              const inDirection = direction === 'left' ? dx < -8 : direction === 'right' ? dx > 8 : direction === 'up' ? dy < -8 : dy > 8
-              if (!inDirection) return []
-              const score = Math.hypot(dx, dy) + (direction === 'left' || direction === 'right' ? Math.abs(dy) * 2 : Math.abs(dx) * 2)
-              return [{ id: button.dataset.iconId, score }]
-            }).sort((a, b) => a.score - b.score)
-            nextId = candidates[0]?.id
+            const positionsMap = iconPositionsByDesktopRef.current[activeDesktopRef.current] || {}
+            const origin = positionsMap[anchorId!]
+            if (!origin) nextId = desktopItems[0].id
+            else {
+              const candidates = iconButtons.flatMap((button) => {
+                const candidateId = button.dataset.iconId
+                if (!candidateId || candidateId === anchorId) return []
+                const pos = positionsMap[candidateId]
+                if (!pos) return []
+                const dx = pos.x - origin.x
+                const dy = pos.y - origin.y
+                const inDirection = direction === 'left' ? dx < -8 : direction === 'right' ? dx > 8 : direction === 'up' ? dy < -8 : dy > 8
+                if (!inDirection) return []
+                const score = Math.hypot(dx, dy) + (direction === 'left' || direction === 'right' ? Math.abs(dy) * 2 : Math.abs(dx) * 2)
+                return [{ id: candidateId, score }]
+              }).sort((a, b) => a.score - b.score)
+              nextId = candidates[0]?.id
+            }
           }
         }
         if (!nextId) return
@@ -776,10 +913,12 @@ export default function App() {
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [cancelPointerFrames, iconsVisible, refreshDesktop, selectDesktop, selectedIds])
+  }, [cancelPointerFrames, clipboardPreviewEntry, iconsVisible, refreshDesktop, selectDesktop, selectedIds, showToast])
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), [])
   useEffect(() => () => window.clearTimeout(desktopSwitcherTimer.current), [])
+  useEffect(() => () => window.clearTimeout(arrangeTimerRef.current), [])
+  useEffect(() => () => window.clearTimeout(settleTimerRef.current), [])
 
   const sortedItemsByDesktop = useMemo(() => iconSettings.map((settings) =>
     [...items, ...settings.custom].sort((a, b) => compareIconItems(a, b, sortMode))
@@ -791,8 +930,9 @@ export default function App() {
   ), [sortedItemsByDesktop, iconSettings])
   visibleItemsRef.current = visibleItemsByDesktop
   const iconPositionsByDesktop = useMemo(() => sortedItemsByDesktop.map((desktopItems, desktop) =>
-    buildIconPositions(desktopItems, iconSettings[desktop], bottomInset)
-  ), [sortedItemsByDesktop, iconSettings, bottomInset])
+    buildIconPositions(desktopItems, iconSettings[desktop].positions, gridMetrics, organizerPrefs.layoutAnchor)
+  ), [sortedItemsByDesktop, iconSettings, gridMetrics, organizerPrefs.layoutAnchor])
+  iconPositionsByDesktopRef.current = iconPositionsByDesktop
   const currentIconSettings = iconSettings[activeDesktop]
   const sortedItems = sortedItemsByDesktop[activeDesktop]
   const filteredManagerItems = useMemo(() => {
@@ -818,12 +958,16 @@ export default function App() {
     const api = window.desktopShell
     if (!api || paths.length === 0) return
     const missing = [...new Set(paths)].filter((path) =>
-      !nativeIconsRef.current[path] && !nativeIconRequestsRef.current.has(path)
+      !nativeIconsRef.current[path] &&
+      !nativeIconRequestsRef.current.has(path) &&
+      !nativeIconAttemptedRef.current.has(path)
     )
     if (missing.length === 0) return
     missing.forEach((path) => nativeIconRequestsRef.current.add(path))
+    let succeeded = false
     try {
       const icons = await api.getFileIcons(missing)
+      succeeded = true
       const next = { ...nativeIconsRef.current, ...icons }
       nativeIconsRef.current = next
       startTransition(() => setNativeIcons(next))
@@ -837,7 +981,10 @@ export default function App() {
     } catch {
       return
     } finally {
-      missing.forEach((path) => nativeIconRequestsRef.current.delete(path))
+      missing.forEach((path) => {
+        nativeIconRequestsRef.current.delete(path)
+        if (succeeded) nativeIconAttemptedRef.current.add(path)
+      })
     }
   }, [])
 
@@ -854,22 +1001,27 @@ export default function App() {
     let timeoutHandle = 0
     let cancelled = false
 
-    const prewarmNext = () => {
-      if (cancelled) return
-      const nextPath = allNativeIconPaths.find((path) =>
-        !nativeIconsRef.current[path] && !nativeIconRequestsRef.current.has(path)
-      )
-      if (nextPath) {
-        void loadNativeIcons([nextPath]).finally(scheduleNext)
-      } else {
-        scheduleNext()
-      }
-    }
-
     const scheduleNext = () => {
       if (cancelled) return
+      const hasPending = allNativeIconPaths.some((path) =>
+        !nativeIconsRef.current[path] &&
+        !nativeIconRequestsRef.current.has(path) &&
+        !nativeIconAttemptedRef.current.has(path)
+      )
+      if (!hasPending) return
       if (idleCallback) idleHandle = idleCallback(prewarmNext, { timeout: 1000 })
       else timeoutHandle = window.setTimeout(prewarmNext, 250)
+    }
+
+    const prewarmNext = () => {
+      if (cancelled) return
+      const pending = allNativeIconPaths.filter((path) =>
+        !nativeIconsRef.current[path] &&
+        !nativeIconRequestsRef.current.has(path) &&
+        !nativeIconAttemptedRef.current.has(path)
+      )
+      if (pending.length === 0) return
+      void loadNativeIcons(pending.slice(0, 24)).finally(scheduleNext)
     }
 
     scheduleNext()
@@ -894,6 +1046,7 @@ export default function App() {
       : await window.desktopShell?.openPath(item.path)
     if (!opened) showToast(`无法打开「${displayName(item.name, item.kind)}」`)
   }
+  openItemRef.current = openItem
 
   async function revealItem(item: DesktopItem) {
     setContextMenu(null)
@@ -923,62 +1076,223 @@ export default function App() {
     setIconsVisible((current) => current.map((value, desktop) => desktop === activeDesktopRef.current ? visible : value))
   }
 
-  function clampIconPosition(x: number, y: number) {
-    return {
-      x: Math.round(Math.max(12, Math.min(x, window.innerWidth - iconWidth - 12))),
-      y: Math.round(Math.max(18, Math.min(y, window.innerHeight - iconHeight - bottomInset - 112)))
+  const renderDragTransform = useCallback((drag: NonNullable<typeof iconDragRef.current>, x: number, y: number, tilt: number) => {
+    const dpr = window.devicePixelRatio || 1
+    const rx = Math.round(x * dpr) / dpr
+    const ry = Math.round(y * dpr) / dpr
+    const transform = Math.abs(tilt) > 0.02
+      ? `scale(1.06) rotate(${tilt.toFixed(2)}deg)`
+      : 'scale(1.06)'
+    for (const id of drag.ids) {
+      const element = drag.elements[id]
+      const origin = drag.origins[id]
+      if (element && origin) {
+        element.style.translate = `${origin.x + rx}px ${origin.y + ry}px 0px`
+        element.style.transform = transform
+      }
     }
-  }
+  }, [])
 
-  function clampIconGroupDelta(origins: IconPosition[], deltaX: number, deltaY: number) {
-    const minX = Math.min(...origins.map((origin) => origin.x))
-    const maxX = Math.max(...origins.map((origin) => origin.x))
-    const minY = Math.min(...origins.map((origin) => origin.y))
-    const maxY = Math.max(...origins.map((origin) => origin.y))
-    const maxBottom = Math.max(18, window.innerHeight - iconHeight - bottomInset - 112)
-    return {
-      x: Math.round(Math.max(12 - minX, Math.min(deltaX, window.innerWidth - iconWidth - 12 - maxX))),
-      y: Math.round(Math.max(18 - minY, Math.min(deltaY, maxBottom - maxY)))
+  const tickIconDrag = useCallback((now: number) => {
+    iconDragFrameRef.current = 0
+    const drag = iconDragRef.current
+    if (!drag || !drag.moved) return
+
+    const dt = drag.lastFrameTime > 0
+      ? Math.min(0.05, Math.max(0.001, (now - drag.lastFrameTime) / 1000))
+      : 1 / 60
+    drag.lastFrameTime = now
+
+    const targetX = drag.targetDelta.x
+    const targetY = drag.targetDelta.y
+
+    if (drag.reducedMotion) {
+      drag.currentDelta.x = targetX
+      drag.currentDelta.y = targetY
+      drag.currentTilt = 0
+      renderDragTransform(drag, targetX, targetY, 0)
+      return
     }
-  }
 
-  function startIconDrag(event: ReactPointerEvent<HTMLButtonElement>, item: DesktopItem) {
+    const curX = drag.currentDelta.x
+    const curY = drag.currentDelta.y
+    const alpha = 1 - Math.exp(-34 * dt)
+    const nextX = curX + (targetX - curX) * alpha
+    const nextY = curY + (targetY - curY) * alpha
+    const vx = (nextX - curX) / dt
+    const targetTilt = Math.max(-5.5, Math.min(5.5, vx * 0.006))
+    const tiltAlpha = 1 - Math.exp(-18 * dt)
+    const nextTilt = drag.currentTilt + (targetTilt - drag.currentTilt) * tiltAlpha
+
+    drag.currentDelta.x = nextX
+    drag.currentDelta.y = nextY
+    drag.currentTilt = nextTilt
+
+    if (Math.hypot(targetX - nextX, targetY - nextY) <= 0.08 && Math.abs(nextTilt) <= 0.04) {
+      drag.currentDelta.x = targetX
+      drag.currentDelta.y = targetY
+      drag.currentTilt = 0
+      renderDragTransform(drag, targetX, targetY, 0)
+      return
+    }
+
+    renderDragTransform(drag, nextX, nextY, nextTilt)
+    iconDragFrameRef.current = requestAnimationFrame(tickIconDrag)
+  }, [renderDragTransform])
+
+  const applyDragVisuals = useCallback((
+    drag: NonNullable<typeof iconDragRef.current>,
+    clientX: number,
+    clientY: number,
+    altKey: boolean
+  ) => {
+    const rawDeltaX = Math.max(drag.minDeltaX, Math.min(clientX - drag.startX, drag.maxDeltaX))
+    const rawDeltaY = Math.max(drag.minDeltaY, Math.min(clientY - drag.startY, drag.maxDeltaY))
+    const dx = Math.round(rawDeltaX)
+    const dy = Math.round(rawDeltaY)
+    drag.lastDelta = { x: dx, y: dy }
+    drag.targetDelta = { x: dx, y: dy }
+
+    if (!iconDragFrameRef.current) {
+      drag.lastFrameTime = 0
+      iconDragFrameRef.current = requestAnimationFrame(tickIconDrag)
+    }
+
+    const snap = organizerPrefsRef.current.snapToGrid && !altKey
+    if (altKey !== drag.lastAlt) {
+      drag.lastAlt = altKey
+      updateDragHint(true, altKey)
+    }
+
+    const resolution = resolveDropPositions({
+      dragIds: drag.ids,
+      anchorId: drag.anchorId,
+      dragOrigins: drag.origins,
+      delta: { x: dx, y: dy },
+      otherPositions: drag.otherPositions,
+      metrics: gridMetricsRef.current,
+      snap
+    })
+
+    if (resolution.signature !== drag.lastSignature) {
+      drag.lastSignature = resolution.signature
+      if (resolution.ghostPositions.length > 0) updateDropGhosts(resolution.ghostPositions)
+      else clearDropGhosts()
+
+      for (const prevId of Array.from(drag.displacedIds)) {
+        if (!resolution.displacedPositions[prevId]) {
+          drag.displacedIds.delete(prevId)
+          const el = drag.allElements[prevId]
+          const basePos = drag.otherPositions[prevId]
+          if (el) {
+            el.classList.remove('displaced')
+            if (basePos) el.style.translate = `${basePos.x}px ${basePos.y}px 0px`
+          }
+        }
+      }
+
+      for (const [displacedId, pos] of Object.entries(resolution.displacedPositions)) {
+        drag.displacedIds.add(displacedId)
+        const el = drag.allElements[displacedId]
+        if (el) {
+          el.classList.add('displaced')
+          el.style.translate = `${pos.x}px ${pos.y}px 0px`
+        }
+      }
+    }
+  }, [clearDropGhosts, tickIconDrag, updateDragHint, updateDropGhosts])
+
+  useEffect(() => {
+    const handleAltToggle = (event: KeyboardEvent) => {
+      if (event.key !== 'Alt') return
+      const drag = iconDragRef.current
+      if (!drag || !drag.moved) return
+      event.preventDefault()
+      const lastPending = iconDragPendingRef.current
+      const clientX = lastPending ? lastPending.x : drag.startX + drag.lastDelta.x
+      const clientY = lastPending ? lastPending.y : drag.startY + drag.lastDelta.y
+      const altHeld = event.type === 'keydown'
+      applyDragVisuals(drag, clientX, clientY, altHeld)
+    }
+    window.addEventListener('keydown', handleAltToggle)
+    window.addEventListener('keyup', handleAltToggle)
+    return () => {
+      window.removeEventListener('keydown', handleAltToggle)
+      window.removeEventListener('keyup', handleAltToggle)
+    }
+  }, [applyDragVisuals])
+
+  const startIconDrag = useCallback((event: ReactPointerEvent<HTMLButtonElement>, item: DesktopItem) => {
     if (event.button !== 0) return
     event.stopPropagation()
     const desktop = activeDesktopRef.current
-    const available = new Set(visibleItemsByDesktop[desktop].map((entry) => entry.id))
-    const ids = (selectedIds.has(item.id) ? [...selectedIds] : [item.id]).filter((id) => available.has(id))
-    const origins = Object.fromEntries(ids.map((id) => [id, iconPositionsByDesktop[desktop][id]]))
+    const desktopVisible = visibleItemsRef.current[desktop] || []
+    const positionsMap = iconPositionsByDesktopRef.current[desktop] || {}
+    const available = new Set(desktopVisible.map((entry) => entry.id))
+    const currentSelected = selectedIdsRef.current
+    const ids = (currentSelected.has(item.id) ? [...currentSelected] : [item.id]).filter((id) => available.has(id) && positionsMap[id])
+    if (ids.length === 0) return
+    const idSet = new Set(ids)
+    const origins: Record<string, IconPosition> = {}
+    for (const id of ids) origins[id] = positionsMap[id]
+    const otherPositions: Record<string, IconPosition> = {}
+    for (const entry of desktopVisible) {
+      if (!idSet.has(entry.id) && positionsMap[entry.id]) {
+        otherPositions[entry.id] = positionsMap[entry.id]
+      }
+    }
+
+    const originList = Object.values(origins)
+    const minX = Math.min(...originList.map((origin) => origin.x))
+    const maxX = Math.max(...originList.map((origin) => origin.x))
+    const minY = Math.min(...originList.map((origin) => origin.y))
+    const maxY = Math.max(...originList.map((origin) => origin.y))
+    const metrics = gridMetricsRef.current
+
     const page = event.currentTarget.closest('.desktop-page')
+    const allElements: Record<string, HTMLElement> = {}
+    if (page) {
+      for (const button of Array.from(page.querySelectorAll<HTMLElement>('.desktop-icon'))) {
+        const iconId = button.dataset.iconId
+        if (iconId) allElements[iconId] = button
+      }
+    }
     const elements: Record<string, HTMLElement> = {}
     for (const id of ids) {
-      const element = page?.querySelector<HTMLElement>(`[data-icon-id="${CSS.escape(id)}"]`)
-      if (element) elements[id] = element
+      if (allElements[id]) elements[id] = allElements[id]
     }
+
     suppressIconClickUntilRef.current = 0
     iconDragRef.current = {
       ids,
+      anchorId: item.id,
       origins,
+      otherPositions,
       desktop,
       startX: event.clientX,
       startY: event.clientY,
       pointerId: event.pointerId,
       moved: false,
       elements,
-      lastDelta: { x: 0, y: 0 }
+      allElements,
+      displacedIds: new Set<string>(),
+      minDeltaX: 12 - minX,
+      maxDeltaX: metrics.maxX - maxX,
+      minDeltaY: GRID_PADDING_TOP - minY,
+      maxDeltaY: metrics.maxY - maxY,
+      lastDelta: { x: 0, y: 0 },
+      targetDelta: { x: 0, y: 0 },
+      currentDelta: { x: 0, y: 0 },
+      currentTilt: 0,
+      lastFrameTime: 0,
+      reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+      lastSignature: '',
+      lastAlt: event.altKey
     }
     event.currentTarget.setPointerCapture(event.pointerId)
-  }
+  }, [])
 
-  function applyIconDragTransform(drag: NonNullable<typeof iconDragRef.current>, delta: { x: number; y: number }) {
-    const transform = `translate3d(${delta.x}px, ${delta.y}px, 0) scale(1.04)`
-    for (const id of drag.ids) {
-      const element = drag.elements[id]
-      if (element) element.style.transform = transform
-    }
-  }
-
-  function moveIconDrag(event: ReactPointerEvent<HTMLButtonElement>) {
+  const moveIconDrag = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
     const drag = iconDragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
     const deltaX = event.clientX - drag.startX
@@ -988,24 +1302,22 @@ export default function App() {
     event.stopPropagation()
     if (!drag.moved) {
       drag.moved = true
-      setSelectedIds(new Set(drag.ids))
-      setDraggingIconIds(new Set(drag.ids))
+      drag.lastAlt = event.altKey
+      const idSet = new Set(drag.ids)
+      for (const [id, element] of Object.entries(drag.allElements)) {
+        if (idSet.has(id)) {
+          element.classList.add('selected', 'dragging')
+        } else {
+          element.classList.remove('selected')
+        }
+      }
+      updateDragHint(true, event.altKey)
     }
-    iconDragPendingRef.current = { x: event.clientX, y: event.clientY }
-    if (iconDragFrameRef.current) return
-    iconDragFrameRef.current = requestAnimationFrame(() => {
-      iconDragFrameRef.current = 0
-      const pending = iconDragPendingRef.current
-      const activeDrag = iconDragRef.current
-      iconDragPendingRef.current = null
-      if (!pending || !activeDrag || activeDrag.pointerId !== drag.pointerId) return
-      const delta = clampIconGroupDelta(Object.values(activeDrag.origins), pending.x - activeDrag.startX, pending.y - activeDrag.startY)
-      activeDrag.lastDelta = delta
-      applyIconDragTransform(activeDrag, delta)
-    })
-  }
+    iconDragPendingRef.current = { x: event.clientX, y: event.clientY, altKey: event.altKey }
+    applyDragVisuals(drag, event.clientX, event.clientY, event.altKey)
+  }, [applyDragVisuals, updateDragHint])
 
-  function endIconDrag(event: ReactPointerEvent<HTMLButtonElement>) {
+  const endIconDrag = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
     const drag = iconDragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
     if (iconDragFrameRef.current) cancelAnimationFrame(iconDragFrameRef.current)
@@ -1014,47 +1326,96 @@ export default function App() {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
-    const settledElements: HTMLElement[] = []
-    for (const id of drag.ids) {
-      const element = drag.elements[id]
-      if (!element) continue
-      element.style.transition = 'none'
-      element.style.transform = ''
-      settledElements.push(element)
-    }
-    if (settledElements.length > 0) {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          for (const element of settledElements) element.style.transition = ''
-        })
-      })
-    }
+    clearDropGhosts()
+    updateDragHint(false)
+
     if (drag.moved) {
+      const rawDeltaX = Math.max(drag.minDeltaX, Math.min(event.clientX - drag.startX, drag.maxDeltaX))
+      const rawDeltaY = Math.max(drag.minDeltaY, Math.min(event.clientY - drag.startY, drag.maxDeltaY))
       const delta = event.type === 'pointercancel'
         ? drag.lastDelta
-        : clampIconGroupDelta(
-          Object.values(drag.origins),
-          event.clientX - drag.startX,
-          event.clientY - drag.startY
-        )
-      if (delta.x !== 0 || delta.y !== 0) {
-        const positions = Object.fromEntries(drag.ids.map((id) => [id, {
-          x: drag.origins[id].x + delta.x,
-          y: drag.origins[id].y + delta.y
-        }]))
+        : { x: Math.round(rawDeltaX), y: Math.round(rawDeltaY) }
+      const snap = organizerPrefsRef.current.snapToGrid && !(event.type === 'pointercancel' ? drag.lastAlt : event.altKey)
+      const resolution = resolveDropPositions({
+        dragIds: drag.ids,
+        anchorId: drag.anchorId,
+        dragOrigins: drag.origins,
+        delta,
+        otherPositions: drag.otherPositions,
+        metrics: gridMetricsRef.current,
+        snap
+      })
+
+      const settledElements: HTMLElement[] = []
+      for (const id of drag.ids) {
+        const element = drag.elements[id]
+        if (!element) continue
+        element.classList.remove('dragging')
+        element.classList.add('settling')
+        settledElements.push(element)
+      }
+      // Flush current interpolated transform/translate so CSS spring transitions smoothly into the slot
+      if (settledElements.length > 0) void settledElements[0].offsetHeight
+      for (const id of drag.ids) {
+        const element = drag.elements[id]
+        const target = resolution.movedPositions[id]
+        if (!element) continue
+        if (target) element.style.translate = `${target.x}px ${target.y}px 0px`
+        element.style.transform = ''
+      }
+
+      for (const prevId of drag.displacedIds) {
+        const el = drag.allElements[prevId]
+        if (!el) continue
+        const finalPos = resolution.displacedPositions[prevId]
+        if (finalPos) {
+          el.classList.add('displaced')
+          el.style.translate = `${finalPos.x}px ${finalPos.y}px 0px`
+          settledElements.push(el)
+        } else {
+          el.classList.remove('displaced')
+          const basePos = drag.otherPositions[prevId]
+          if (basePos) el.style.translate = `${basePos.x}px ${basePos.y}px 0px`
+        }
+      }
+
+      for (const [displacedId, finalPos] of Object.entries(resolution.displacedPositions)) {
+        const el = drag.allElements[displacedId]
+        if (!el || drag.displacedIds.has(displacedId)) continue
+        el.classList.add('displaced')
+        el.style.translate = `${finalPos.x}px ${finalPos.y}px 0px`
+        settledElements.push(el)
+      }
+
+      if (settledElements.length > 0) {
+        window.clearTimeout(settleTimerRef.current)
+        settleTimerRef.current = window.setTimeout(() => {
+          for (const el of settledElements) {
+            el.classList.remove('settling', 'displaced')
+          }
+        }, 440)
+      }
+
+      const mergedPositions = { ...resolution.movedPositions, ...resolution.displacedPositions }
+      const changed = Object.entries(mergedPositions).some(([id, pos]) => {
+        const prev = drag.origins[id] || drag.otherPositions[id]
+        return !prev || prev.x !== pos.x || prev.y !== pos.y
+      })
+      if (changed) {
         setIconSettings((current) => current.map((settings, desktop) =>
           desktop === drag.desktop
-            ? { ...settings, positions: { ...settings.positions, ...positions } }
+            ? { ...settings, positions: { ...settings.positions, ...mergedPositions } }
             : settings
         ))
       }
+      setSelectedIds(new Set(drag.ids))
       suppressIconClickUntilRef.current = performance.now() + 300
     }
-    iconDragRef.current = null
-    setDraggingIconIds(null)
-  }
 
-  function selectIconOnClick(event: MouseEvent<HTMLButtonElement>, item: DesktopItem) {
+    iconDragRef.current = null
+  }, [clearDropGhosts, updateDragHint])
+
+  const selectIconOnClick = useCallback((event: MouseEvent<HTMLButtonElement>, item: DesktopItem) => {
     if (event.ctrlKey || event.metaKey) {
       setSelectedIds((current) => {
         const next = new Set(current)
@@ -1064,9 +1425,10 @@ export default function App() {
       })
       return
     }
-    if (event.shiftKey && selectedIds.size > 0) {
-      const ids = visibleItemsByDesktop[activeDesktopRef.current].map((entry) => entry.id)
-      const anchor = [...selectedIds].at(-1)
+    const currentSelected = selectedIdsRef.current
+    if (event.shiftKey && currentSelected.size > 0) {
+      const ids = (visibleItemsRef.current[activeDesktopRef.current] || []).map((entry) => entry.id)
+      const anchor = [...currentSelected].at(-1)
       const start = ids.indexOf(anchor || item.id)
       const end = ids.indexOf(item.id)
       if (start >= 0 && end >= 0) {
@@ -1075,7 +1437,27 @@ export default function App() {
       }
     }
     setSelectedIds(new Set([item.id]))
-  }
+  }, [])
+
+  const handleIconClick = useCallback((event: MouseEvent<HTMLButtonElement>, item: DesktopItem) => {
+    event.stopPropagation()
+    if (performance.now() < suppressIconClickUntilRef.current) return
+    selectIconOnClick(event, item)
+    setContextMenu(null)
+  }, [selectIconOnClick])
+
+  const handleIconDoubleClick = useCallback((event: MouseEvent<HTMLButtonElement>, item: DesktopItem) => {
+    event.stopPropagation()
+    if (performance.now() < suppressIconClickUntilRef.current) return
+    void openItemRef.current(item)
+  }, [])
+
+  const handleIconContextMenu = useCallback((event: MouseEvent<HTMLButtonElement>, item: DesktopItem) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!selectedIdsRef.current.has(item.id)) setSelectedIds(new Set([item.id]))
+    setContextMenu({ x: event.clientX, y: event.clientY, item })
+  }, [])
 
   function startSelection(event: ReactPointerEvent<HTMLElement>) {
     if (event.button !== 0 || event.pointerType === 'touch' || !iconsVisible[activeDesktopRef.current]) return
@@ -1131,8 +1513,8 @@ export default function App() {
       const localTop = box.top - activeSelection.originY
       const hits = visibleItemsByDesktop[desktop].flatMap((item) => {
         const position = iconPositionsByDesktop[desktop][item.id]
-        const intersects = position.x < localLeft + box.width && position.x + iconWidth > localLeft &&
-          position.y < localTop + box.height && position.y + iconHeight > localTop
+        const intersects = position.x < localLeft + box.width && position.x + ICON_WIDTH > localLeft &&
+          position.y < localTop + box.height && position.y + ICON_HEIGHT > localTop
         return intersects ? [item.id] : []
       })
       setSelectedIds(new Set(activeSelection.additive ? [...activeSelection.base, ...hits] : hits))
@@ -1211,29 +1593,171 @@ export default function App() {
     setCurrentIconsVisible(true)
   }
 
-  function rearrangeDesktopIcons() {
+  function hideIcons(targetItems: DesktopItem[]) {
+    if (targetItems.length === 0) return
     const desktop = activeDesktopRef.current
-    const previousPositions = iconSettings[desktop].positions
-    updateCurrentIconSettings((current) => ({ ...current, positions: {} }))
-    setCurrentIconsVisible(true)
+    const ids = new Set(targetItems.map((item) => item.id))
+    const previousHidden = iconSettingsRef.current[desktop].hidden
+    updateCurrentIconSettings((current) => ({
+      ...current,
+      hidden: [...new Set([...current.hidden, ...ids])]
+    }))
+    setSelectedIds((current) => {
+      const next = new Set(current)
+      ids.forEach((id) => next.delete(id))
+      return next
+    })
     setContextMenu(null)
-    showToast(`已按${iconSortLabels[sortMode]}重排桌面 ${desktop + 1}`, {
+    showToast(`已隐藏 ${targetItems.length} 个图标`, {
       label: '撤销',
       run: () => {
-        updateCurrentIconSettings((current) => ({
-          ...current,
-          positions: { ...previousPositions, ...current.positions }
-        }))
+        setIconSettings((current) => current.map((settings, index) =>
+          index === desktop ? { ...settings, hidden: previousHidden } : settings
+        ))
+        showToast(`已恢复显示 ${targetItems.length} 个图标`)
+      }
+    })
+  }
+
+  function arrangeDesktop(anchor?: IconLayoutAnchor, nextSort?: IconSortMode) {
+    const desktop = activeDesktopRef.current
+    const activeAnchor = anchor ?? organizerPrefsRef.current.layoutAnchor
+    const activeSort = nextSort ?? sortModeRef.current
+    if (anchor) setOrganizerPrefs((current) => ({ ...current, layoutAnchor: anchor }))
+    if (nextSort) setSortMode(nextSort)
+    const previousPositions = iconSettingsRef.current[desktop].positions
+    const desktopVisible = visibleItemsRef.current[desktop] || []
+    const nextVisiblePositions = arrangeIconsLayout(desktopVisible, activeSort, activeAnchor, gridMetricsRef.current)
+    const preservedPositions: Record<string, IconPosition> = {}
+    const visibleIdSet = new Set(desktopVisible.map((entry) => entry.id))
+    for (const [id, pos] of Object.entries(previousPositions)) {
+      if (!visibleIdSet.has(id)) preservedPositions[id] = pos
+    }
+    triggerArrangeAnimation(desktop)
+    setIconSettings((current) => current.map((settings, index) =>
+      index === desktop
+        ? { ...settings, positions: { ...preservedPositions, ...nextVisiblePositions } }
+        : settings
+    ))
+    setCurrentIconsVisible(true)
+    setContextMenu(null)
+    showToast(`已按「${layoutAnchorLabels[activeAnchor]} · ${iconSortLabels[activeSort]}」整理桌面 ${desktop + 1}`, {
+      label: '撤销',
+      run: () => {
+        triggerArrangeAnimation(desktop)
+        setIconSettings((current) => current.map((settings, index) =>
+          index === desktop ? { ...settings, positions: previousPositions } : settings
+        ))
         showToast(`已恢复桌面 ${desktop + 1} 的原图标位置`)
+      }
+    })
+  }
+
+  function snapDesktopToGrid() {
+    const desktop = activeDesktopRef.current
+    const desktopVisible = visibleItemsRef.current[desktop] || []
+    if (desktopVisible.length === 0) return
+    const previousPositions = iconSettingsRef.current[desktop].positions
+    const currentPositions = iconPositionsByDesktopRef.current[desktop] || {}
+    const snapped = snapAllIconsToGrid(desktopVisible, currentPositions, gridMetricsRef.current)
+    triggerArrangeAnimation(desktop)
+    setIconSettings((current) => current.map((settings, index) =>
+      index === desktop
+        ? { ...settings, positions: { ...settings.positions, ...snapped } }
+        : settings
+    ))
+    setCurrentIconsVisible(true)
+    setContextMenu(null)
+    showToast(`已对齐桌面 ${desktop + 1} 的图标到网格`, {
+      label: '撤销',
+      run: () => {
+        triggerArrangeAnimation(desktop)
+        setIconSettings((current) => current.map((settings, index) =>
+          index === desktop ? { ...settings, positions: previousPositions } : settings
+        ))
+        showToast(`已恢复桌面 ${desktop + 1} 的原图标位置`)
+      }
+    })
+  }
+
+  function alignSelection(mode: SelectionAlignMode) {
+    const desktop = activeDesktopRef.current
+    const selected = [...selectedIdsRef.current]
+    if (selected.length < 2) return
+    const desktopVisible = visibleItemsRef.current[desktop] || []
+    const currentPositions = iconPositionsByDesktopRef.current[desktop] || {}
+    const aligned = alignSelectedIcons(selected, desktopVisible, currentPositions, mode, gridMetricsRef.current)
+    if (Object.keys(aligned).length === 0) return
+    const previousPositions = iconSettingsRef.current[desktop].positions
+    triggerArrangeAnimation(desktop)
+    setIconSettings((current) => current.map((settings, index) =>
+      index === desktop
+        ? { ...settings, positions: { ...settings.positions, ...aligned } }
+        : settings
+    ))
+    setContextMenu(null)
+    const label = mode === 'vertical' ? '垂直对齐' : mode === 'horizontal' ? '水平对齐' : '紧凑排列'
+    showToast(`已${label}选中图标`, {
+      label: '撤销',
+      run: () => {
+        triggerArrangeAnimation(desktop)
+        setIconSettings((current) => current.map((settings, index) =>
+          index === desktop ? { ...settings, positions: previousPositions } : settings
+        ))
+        showToast(`已撤销${label}`)
+      }
+    })
+  }
+
+  function moveIconsToDesktop(targetDesktop: number, targetItems: DesktopItem[]) {
+    const sourceDesktop = activeDesktopRef.current
+    if (targetDesktop === sourceDesktop || targetItems.length === 0) return
+    const ids = new Set(targetItems.map((item) => item.id))
+    const prevSource = iconSettingsRef.current[sourceDesktop]
+    const prevTarget = iconSettingsRef.current[targetDesktop]
+    const prevTargetVisible = iconsVisibleRef.current[targetDesktop]
+    setIconSettings((current) => current.map((settings, index) => {
+      if (index === sourceDesktop) {
+        return {
+          ...settings,
+          hidden: settings.hidden.filter((id) => !ids.has(id)),
+          removed: [...new Set([...settings.removed, ...targetItems.filter((item) => item.id.startsWith('desktop:')).map((item) => item.id)])],
+          custom: settings.custom.filter((item) => !ids.has(item.id))
+        }
+      }
+      if (index === targetDesktop) {
+        const nextPositions = { ...settings.positions }
+        ids.forEach((id) => { delete nextPositions[id] })
+        return {
+          ...settings,
+          custom: mergeCustomItems(settings.custom, targetItems),
+          hidden: settings.hidden.filter((id) => !ids.has(id)),
+          removed: settings.removed.filter((id) => !ids.has(id)),
+          positions: nextPositions
+        }
+      }
+      return settings
+    }))
+    setIconsVisible((current) => current.map((visible, index) => index === targetDesktop ? true : visible))
+    setSelectedIds(new Set())
+    setContextMenu(null)
+    showToast(`已将 ${targetItems.length} 个图标移至桌面 ${targetDesktop + 1}`, {
+      label: '撤销',
+      run: () => {
+        setIconSettings((current) => current.map((settings, index) => {
+          if (index === sourceDesktop) return prevSource
+          if (index === targetDesktop) return prevTarget
+          return settings
+        }))
+        setIconsVisible((current) => current.map((visible, index) => index === targetDesktop ? prevTargetVisible : visible))
+        showToast(`已撤回至桌面 ${sourceDesktop + 1}`)
       }
     })
   }
 
   function cycleIconSort() {
     const next = iconSortModes[(iconSortModes.indexOf(sortMode) + 1) % iconSortModes.length]
-    setSortMode(next)
-    updateCurrentIconSettings((current) => ({ ...current, positions: {} }))
-    setContextMenu(null)
+    arrangeDesktop(organizerPrefsRef.current.layoutAnchor, next)
   }
 
   function formatModifiedTime(timestamp: number) {
@@ -1596,13 +2120,6 @@ export default function App() {
     setResizingNoteId(null)
   }
 
-  function showItemMenu(event: MouseEvent<HTMLButtonElement>, item: DesktopItem) {
-    event.preventDefault()
-    event.stopPropagation()
-    if (!selectedIds.has(item.id)) setSelectedIds(new Set([item.id]))
-    setContextMenu({ x: event.clientX, y: event.clientY, item })
-  }
-
   function showDesktopMenu(event: MouseEvent<HTMLElement>) {
     event.preventDefault()
     setSelectedIds(new Set())
@@ -1623,6 +2140,8 @@ export default function App() {
   }
 
   function openClipboard() {
+    clipboardReturnOnSelectRef.current = false
+    setClipboardPreviewEntry(null)
     setClipboardOpen(true)
     setClipboardQuery('')
     setClipboardActiveIndex(0)
@@ -1634,26 +2153,57 @@ export default function App() {
     setHardwareOpen(false)
   }
 
+  function closeClipboard() {
+    setClipboardPreviewEntry(null)
+    clipboardReturnOnSelectRef.current = false
+    setClipboardOpen(false)
+  }
+
   function toggleHardware() {
     if (hardwareOpen) {
       setHardwareOpen(false)
       return
     }
     setHardwareOpen(true)
-    setClipboardOpen(false)
+    closeClipboard()
     setContextMenu(null)
     setAppearanceOpen(false)
     setIconsManagerOpen(false)
     setHiddenNotesOpen(false)
   }
 
-  async function pasteClipboard(entry: ClipboardEntry) {
-    setClipboardOpen(false)
-    const pasted = await window.desktopShell?.pasteClipboardEntry(entry.id)
-    if (!pasted) {
-      setClipboardOpen(true)
-      showToast('无法粘贴这条记录')
+  async function copyClipboard(entry: ClipboardEntry) {
+    const copied = await window.desktopShell?.copyClipboardEntry(entry.id)
+    if (!copied) {
+      showToast('无法复制这条记录')
+      return
     }
+    showToast('已复制到剪贴板，按 Ctrl+V 粘贴')
+  }
+
+  async function saveClipboardImage(entry: ClipboardEntry) {
+    const savedPath = await window.desktopShell?.saveClipboardImage(entry.id)
+    if (savedPath) showToast('图片已保存')
+  }
+
+  async function activateClipboardEntry(entry: ClipboardEntry, fromKeyboard = false) {
+    if (!fromKeyboard && entry.kind === 'image') {
+      setClipboardPreviewEntry(entry)
+      return
+    }
+    if (clipboardReturnOnSelectRef.current) {
+      clipboardReturnOnSelectRef.current = false
+      setClipboardPreviewEntry(null)
+      setClipboardOpen(false)
+      const pasted = await window.desktopShell?.pasteClipboardEntry(entry.id)
+      if (!pasted) {
+        clipboardReturnOnSelectRef.current = true
+        setClipboardOpen(true)
+        showToast('无法粘贴这条记录')
+      }
+      return
+    }
+    await copyClipboard(entry)
   }
 
   async function updateClipboard(action: 'delete' | 'toggle-pin' | 'clear', id?: string) {
@@ -1685,7 +2235,8 @@ export default function App() {
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
-      setClipboardOpen(false)
+      if (clipboardPreviewEntry) setClipboardPreviewEntry(null)
+      else closeClipboard()
       return
     }
     if (!filteredClipboardHistory.length) return
@@ -1698,7 +2249,7 @@ export default function App() {
       const entry = filteredClipboardHistory[clipboardActiveIndex]
       if (!entry) return
       event.preventDefault()
-      void pasteClipboard(entry)
+      void activateClipboardEntry(entry, true)
     }
   }
 
@@ -1772,10 +2323,23 @@ export default function App() {
     wheelSwitchLockRef.current = now + 480
   }
 
+  const menuItems = contextMenu?.item
+    ? (selectedIds.has(contextMenu.item.id) && selectedIds.size > 1
+        ? visibleItemsByDesktop[activeDesktop].filter((entry) => selectedIds.has(entry.id))
+        : [contextMenu.item])
+    : []
   const menuLeft = contextMenu ? Math.min(contextMenu.x, window.innerWidth - 232) : 0
-  const menuTop = contextMenu ? Math.min(contextMenu.y, window.innerHeight - bottomInset - (contextMenu.item ? 152 : 340)) : 0
+  const menuTop = contextMenu
+    ? Math.max(12, Math.min(contextMenu.y, window.innerHeight - bottomInset - (contextMenu.item ? (menuItems.length > 1 ? 300 : 256) : 436)))
+    : 0
 
   function handleDockProximity(event: MouseEvent<HTMLDivElement>) {
+    if (iconDragRef.current || selectionRef.current || dragRef.current || resizeRef.current) return
+    const bottomThreshold = window.innerHeight - bottomInset - 120
+    if (event.clientY < bottomThreshold) {
+      if (dockRevealed) setDockRevealed(false)
+      return
+    }
     const overDock = Boolean((event.target as HTMLElement).closest('.dock'))
     const nearDock = event.clientY >= window.innerHeight - bottomInset - 48 &&
       Math.abs(event.clientX - window.innerWidth / 2) <= 360
@@ -1802,6 +2366,7 @@ export default function App() {
     >
       {appearance.mode === 'wallpaper' && <div className="wallpaper-shade" />}
       {loading && <div className="desktop-loading"><RefreshCw size={14} />正在读取桌面</div>}
+      <div ref={dragHintRef} className="drag-status-pill" aria-hidden="true" />
 
       {windowState.mode === 'window' && (
         <header
@@ -1898,43 +2463,32 @@ export default function App() {
               }}
             >
               {iconsVisible[desktop] && (
-                <div className="desktop-icons" aria-label={`桌面 ${desktop + 1} 图标`}>
+                <div className={`desktop-icons${arrangingDesktop === desktop ? ' arranging' : ''}`} aria-label={`桌面 ${desktop + 1} 图标`}>
+                  <div
+                    className="icon-drop-ghost-layer"
+                    ref={desktop === activeDesktop ? dropGhostLayerRef : undefined}
+                    aria-hidden="true"
+                  />
                   {visibleItemsByDesktop[desktop].map((item, index) => {
-                    const Icon = itemIcon(item)
                     const position = iconPositionsByDesktop[desktop][item.id]
-                    const dragging = draggingIconIds?.has(item.id) ?? false
-                    const imagePreview = item.kind === 'image' && Boolean(nativeIcons[item.path])
                     return (
-                      <button
+                      <DesktopIconButton
                         key={item.id}
-                        data-icon-id={item.id}
-                        className={`desktop-icon${imagePreview ? ' has-image-preview' : ''}${selectedIds.has(item.id) ? ' selected' : ''}${dragging ? ' dragging' : ''}`}
-                        style={{ left: position.x, top: position.y, animationDelay: `${Math.min(index, 28) * 18}ms` }}
-                        onPointerDown={(event) => startIconDrag(event, item)}
+                        item={item}
+                        x={position.x}
+                        y={position.y}
+                        index={index}
+                        selected={selectedIds.has(item.id)}
+                        nativeIcon={nativeIcons[item.path]}
+                        Icon={itemIcon(item)}
+                        onPointerDown={startIconDrag}
                         onPointerMove={moveIconDrag}
                         onPointerUp={endIconDrag}
                         onPointerCancel={endIconDrag}
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          if (performance.now() < suppressIconClickUntilRef.current) return
-                          selectIconOnClick(event, item)
-                          setContextMenu(null)
-                        }}
-                        onDoubleClick={(event) => {
-                          event.stopPropagation()
-                          if (performance.now() < suppressIconClickUntilRef.current) return
-                          void openItem(item)
-                        }}
-                        onContextMenu={(event) => showItemMenu(event, item)}
-                        title={item.name}
-                      >
-                        <span className={`desktop-icon-glyph tone-${item.kind}`}>
-                          {nativeIcons[item.path]
-                            ? <img className="native-file-icon" src={nativeIcons[item.path]} alt="" draggable={false} decoding="async" />
-                            : <Icon size={38} strokeWidth={1.45} />}
-                        </span>
-                        <span className="desktop-icon-label">{displayName(item.name, item.kind)}</span>
-                      </button>
+                        onClick={handleIconClick}
+                        onDoubleClick={handleIconDoubleClick}
+                        onContextMenu={handleIconContextMenu}
+                      />
                     )
                   })}
                 </div>
@@ -2136,16 +2690,41 @@ export default function App() {
               <select
                 aria-label="图标排序方式"
                 value={sortMode}
-                onChange={(event) => {
-                  setSortMode(event.target.value as IconSortMode)
-                  updateCurrentIconSettings((current) => ({ ...current, positions: {} }))
-                }}
+                onChange={(event) => arrangeDesktop(organizerPrefs.layoutAnchor, event.target.value as IconSortMode)}
               >
                 {iconSortModes.map((mode) => <option key={mode} value={mode}>{iconSortLabels[mode]}</option>)}
               </select>
             </label>
             <span className="icons-manager-sort-hint">{filteredManagerItems.length} / {sortedItems.length} 项</span>
-            <button className="header-action" onClick={rearrangeDesktopIcons}><LayoutGrid size={14} />重排桌面</button>
+            <button className="header-action" onClick={() => arrangeDesktop()}><LayoutGrid size={14} />重排桌面</button>
+          </div>
+          <div className="icons-manager-organize">
+            <span className="icons-manager-organize-label">排布</span>
+            <div className="icons-manager-presets" role="group" aria-label="排布预设">
+              {layoutAnchors.map((anchor) => (
+                <button
+                  key={anchor}
+                  className={organizerPrefs.layoutAnchor === anchor ? 'active' : ''}
+                  onClick={() => arrangeDesktop(anchor)}
+                >
+                  {layoutAnchorLabels[anchor]}
+                </button>
+              ))}
+            </div>
+            <button className="icons-manager-chip" onClick={snapDesktopToGrid} title="将所有图标对齐到最近网格（Alt+Shift+A）">
+              <Grid2x2 size={13} />对齐网格
+            </button>
+            <button
+              className={`icons-manager-chip${organizerPrefs.snapToGrid ? ' active' : ''}`}
+              onClick={() => setOrganizerPrefs((current) => {
+                const next = !current.snapToGrid
+                showToast(next ? '已开启网格吸附（按住 Alt 可自由微调）' : '已关闭网格吸附（自由摆放）')
+                return { ...current, snapToGrid: next }
+              })}
+              title="切换网格吸附（Alt+G）"
+            >
+              <Magnet size={13} />网格吸附
+            </button>
           </div>
           <div className="icons-manager-list">
             {(sortMode === 'kind' ? managerGroups : [{ label: '', items: filteredManagerItems }]).map((group) => (
@@ -2213,7 +2792,7 @@ export default function App() {
           <header className="clipboard-header">
             <div className="clipboard-title"><Clipboard size={15} /><strong>剪贴板历史</strong></div>
             <span className="clipboard-shortcut">Ctrl+Shift+V</span>
-            <button className="panel-close" aria-label="关闭剪贴板历史" onClick={() => setClipboardOpen(false)}><X size={14} /></button>
+            <button className="panel-close" aria-label="关闭剪贴板历史" onClick={closeClipboard}><X size={14} /></button>
           </header>
           <label className="clipboard-search">
             <Search size={15} />
@@ -2240,7 +2819,7 @@ export default function App() {
                 aria-selected={index === clipboardActiveIndex}
                 data-active={index === clipboardActiveIndex}
                 onMouseMove={() => setClipboardActiveIndex(index)}
-                onClick={() => void pasteClipboard(entry)}
+                onClick={() => void activateClipboardEntry(entry)}
               >
                 {entry.kind === 'image' ? (
                   <img className="clipboard-image" src={entry.imageDataUrl} alt="剪贴板图片预览" />
@@ -2253,10 +2832,28 @@ export default function App() {
                   <strong>
                     {entry.kind === 'files'
                       ? entry.files.slice(0, 2).map(clipboardFileName).join('、') + (entry.files.length > 2 ? ` 等 ${entry.files.length} 项` : '')
-                      : entry.text}
+                      : entry.kind === 'image'
+                        ? '剪贴板图片'
+                        : entry.text}
                   </strong>
-                  <small>{entry.kind === 'files' ? `${entry.files.length} 个文件` : entry.kind === 'image' ? '图片' : '文字'} · {clipboardTime(entry.createdAt)}</small>
+                  <small>{entry.kind === 'files' ? `${entry.files.length} 个文件` : entry.kind === 'image' ? '图片 · 点击预览' : '文字'} · {clipboardTime(entry.createdAt)}</small>
                 </span>
+                {entry.kind === 'image' && (
+                  <button
+                    aria-label="预览图片"
+                    title="预览图片"
+                    onClick={(event) => { event.stopPropagation(); setClipboardPreviewEntry(entry) }}
+                  >
+                    <Eye size={14} />
+                  </button>
+                )}
+                <button
+                  aria-label="复制到剪贴板"
+                  title="复制到剪贴板"
+                  onClick={(event) => { event.stopPropagation(); void copyClipboard(entry) }}
+                >
+                  <Copy size={14} />
+                </button>
                 <button
                   className={entry.pinned ? 'pinned' : ''}
                   aria-label={entry.pinned ? '取消固定' : '固定记录'}
@@ -2285,7 +2882,7 @@ export default function App() {
           </div>
           <footer className="clipboard-footer">
             <span className={clipboardListening ? '' : 'clipboard-warning'}>{clipboardListening ? '本机保存 · 50 条 / 7 天' : '监听未启动，请重启 FlowDesk'}</span>
-            <span className="clipboard-keys">↑↓ 选择 · Enter 粘贴</span>
+            <span className="clipboard-keys">点击图片预览 · Enter 复制</span>
             <button
               className={clipboardClearArmed ? 'confirm' : ''}
               disabled={clipboardHistory.length === 0}
@@ -2301,6 +2898,54 @@ export default function App() {
             </button>
           </footer>
         </section>
+      )}
+
+      {clipboardPreviewEntry && clipboardPreviewEntry.kind === 'image' && (
+        <div
+          className="clipboard-preview-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="剪贴板图片预览"
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation()
+            setClipboardPreviewEntry(null)
+          }}
+          onContextMenu={(event) => event.stopPropagation()}
+        >
+          <div
+            className="clipboard-preview-dialog"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <header className="clipboard-preview-header">
+              <strong>图片预览</strong>
+              <span>{clipboardTime(clipboardPreviewEntry.createdAt)}</span>
+              <button
+                className="panel-close"
+                aria-label="关闭图片预览"
+                onClick={() => setClipboardPreviewEntry(null)}
+              >
+                <X size={15} />
+              </button>
+            </header>
+            <div className="clipboard-preview-stage">
+              <img src={clipboardPreviewEntry.imageDataUrl} alt="剪贴板图片预览" draggable={false} />
+            </div>
+            <footer className="clipboard-preview-footer">
+              <button
+                className="primary"
+                onClick={() => void copyClipboard(clipboardPreviewEntry)}
+              >
+                <Copy size={14} />复制图片
+              </button>
+              <button
+                onClick={() => void saveClipboardImage(clipboardPreviewEntry)}
+              >
+                <Download size={14} />另存为 PNG
+              </button>
+            </footer>
+          </div>
+        </div>
       )}
 
       {hardwareOpen && (
@@ -2431,16 +3076,74 @@ export default function App() {
         >
           {contextMenu.item ? (
             <>
-              <div className="context-menu-title">{displayName(contextMenu.item.name, contextMenu.item.kind)}</div>
-              <button onClick={() => void openItem(contextMenu.item!)}><AppWindow size={15} />打开<CornerDownLeft size={13} /></button>
-              <button onClick={() => void revealItem(contextMenu.item!)}><FolderOpen size={15} />在文件资源管理器中显示</button>
+              <div className="context-menu-title">
+                {menuItems.length > 1 ? `已选中 ${menuItems.length} 个图标` : displayName(contextMenu.item.name, contextMenu.item.kind)}
+              </div>
+              <button onClick={() => { setContextMenu(null); menuItems.forEach((entry) => void openItem(entry)) }}>
+                <AppWindow size={15} />打开{menuItems.length > 1 ? ` (${menuItems.length})` : ''}<CornerDownLeft size={13} />
+              </button>
+              {menuItems.length === 1 && (
+                <button onClick={() => void revealItem(menuItems[0])}><FolderOpen size={15} />在文件资源管理器中显示</button>
+              )}
+              {menuItems.length >= 2 && (
+                <>
+                  <div className="context-menu-section-label">整理选中</div>
+                  <div className="context-menu-pills">
+                    <button onClick={() => alignSelection('vertical')}>成列</button>
+                    <button onClick={() => alignSelection('horizontal')}>成行</button>
+                    <button onClick={() => alignSelection('pack')}>紧凑</button>
+                  </div>
+                </>
+              )}
+              <div className="context-menu-section-label">移至桌面</div>
+              <div className="context-menu-pills">
+                {desktopIndices.map((desktop) => (
+                  <button
+                    key={desktop}
+                    className={desktop === activeDesktop ? 'active' : ''}
+                    disabled={desktop === activeDesktop}
+                    onClick={() => moveIconsToDesktop(desktop, menuItems)}
+                  >
+                    桌面 {desktop + 1}
+                  </button>
+                ))}
+              </div>
               <div className="context-menu-divider" />
-              <button onClick={() => { setContextMenu(null); void refreshDesktop() }}><RefreshCw size={15} />刷新</button>
+              <button onClick={() => hideIcons(menuItems)}><EyeOff size={15} />隐藏图标</button>
+              <button className="danger" onClick={() => removeIcons(menuItems)}><Trash2 size={15} />从桌面移除</button>
             </>
           ) : (
             <>
               <button onClick={() => { setContextMenu(null); void refreshDesktop() }}><RefreshCw size={15} />刷新</button>
+              <div className="context-menu-section-label">整理桌面</div>
+              <div className="context-menu-pills">
+                {layoutAnchors.map((anchor) => (
+                  <button
+                    key={anchor}
+                    className={organizerPrefs.layoutAnchor === anchor ? 'active' : ''}
+                    onClick={() => arrangeDesktop(anchor)}
+                    title={layoutAnchorLabels[anchor]}
+                  >
+                    {layoutAnchorShortLabels[anchor]}
+                  </button>
+                ))}
+              </div>
+              <button onClick={snapDesktopToGrid}><Grid2x2 size={15} />对齐到网格</button>
               <button onClick={cycleIconSort}><Monitor size={15} />排序：{iconSortLabels[sortMode]}</button>
+              <button
+                onClick={() => {
+                  setOrganizerPrefs((current) => {
+                    const next = !current.snapToGrid
+                    showToast(next ? '已开启网格吸附（按住 Alt 可自由微调）' : '已关闭网格吸附（自由摆放）')
+                    return { ...current, snapToGrid: next }
+                  })
+                  setContextMenu(null)
+                }}
+              >
+                <Magnet size={15} />网格吸附
+                <span className="context-menu-check">{organizerPrefs.snapToGrid ? <Check size={13} /> : null}</span>
+              </button>
+              <div className="context-menu-divider" />
               <button onClick={() => { setContextMenu(null); setAppearanceOpen(false); setIconsManagerOpen(true) }}><LayoutGrid size={15} />管理桌面图标</button>
               <button onClick={() => { setContextMenu(null); setIconsManagerOpen(false); setAppearanceOpen(true) }}><Palette size={15} />桌面外观</button>
               <button onClick={() => { setContextMenu(null); openClipboard() }}><Clipboard size={15} />剪贴板历史<CornerDownLeft size={13} /></button>
