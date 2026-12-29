@@ -77,6 +77,8 @@ interface Window {
     toggleClipboardPin: (id: string) => Promise<ClipboardEntry[]>
     clearClipboardHistory: () => Promise<ClipboardEntry[]>
     restoreClipboardEntries: (entries: ClipboardEntry[]) => Promise<ClipboardEntry[]>
+    copyClipboardEntry: (id: string) => Promise<boolean>
+    saveClipboardImage: (id: string) => Promise<string | null>
     pasteClipboardEntry: (id: string) => Promise<boolean>
     onClipboardHistory: (callback: (entries: ClipboardEntry[]) => void) => () => void
     onClipboardStatus: (callback: (listening: boolean) => void) => () => void

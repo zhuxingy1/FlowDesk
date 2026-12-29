@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('desktopShell', {
   toggleClipboardPin: (id: string) => ipcRenderer.invoke('clipboard:toggle-pin', id),
   clearClipboardHistory: () => ipcRenderer.invoke('clipboard:clear'),
   restoreClipboardEntries: (entries: ClipboardEntry[]) => ipcRenderer.invoke('clipboard:restore', entries),
+  copyClipboardEntry: (id: string) => ipcRenderer.invoke('clipboard:copy', id),
+  saveClipboardImage: (id: string) => ipcRenderer.invoke('clipboard:save-image', id),
   pasteClipboardEntry: (id: string) => ipcRenderer.invoke('clipboard:paste', id),
   onClipboardHistory: (callback: (entries: ClipboardEntry[]) => void) => {
     const listener = (_event: IpcRendererEvent, entries: ClipboardEntry[]) => callback(entries)

@@ -5,11 +5,13 @@ import { basename, extname, join } from 'node:path'
 import { promisify } from 'node:util'
 import {
   clearClipboardHistory,
+  copyClipboardEntry,
   deleteClipboardEntry,
   getClipboardHistory,
   initClipboard,
   pasteClipboardEntry,
   restoreClipboardEntries,
+  saveClipboardImage,
   stopClipboard,
   toggleClipboardPin
 } from './clipboard'
@@ -601,6 +603,8 @@ if (!gotSingleInstanceLock) {
   ipcMain.handle('clipboard:toggle-pin', (_, id: string) => toggleClipboardPin(id))
   ipcMain.handle('clipboard:clear', clearClipboardHistory)
   ipcMain.handle('clipboard:restore', (_, entries: unknown) => restoreClipboardEntries(entries))
+  ipcMain.handle('clipboard:copy', (_, id: string) => typeof id === 'string' ? copyClipboardEntry(id) : false)
+  ipcMain.handle('clipboard:save-image', (_, id: string) => mainWindow && typeof id === 'string' ? saveClipboardImage(id, mainWindow) : null)
   ipcMain.handle('clipboard:paste', async (_, id: string) => {
     if (!mainWindow || typeof id !== 'string') return false
     return pasteClipboardEntry(id, mainWindow)

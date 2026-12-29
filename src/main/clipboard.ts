@@ -1,4 +1,4 @@
-import { ClipboardItem, clipboard, nativeImage, type BrowserWindow } from 'electron'
+import { ClipboardItem, app, clipboard, dialog, nativeImage, type BrowserWindow } from 'electron'
 import clipboardFiles from 'clipboard-files'
 import { execFile, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -281,6 +281,39 @@ export function restoreClipboardEntries(values: unknown) {
   pruneHistory()
   saveHistory()
   return entries
+}
+
+export async function copyClipboardEntry(id: string): Promise<boolean> {
+  const entry = entries.find((current) => current.id === id)
+  if (!entry) return false
+  try {
+    await writeClipboard(entry)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function saveClipboardImage(id: string, window: BrowserWindow): Promise<string | null> {
+  const entry = entries.find((current) => current.id === id)
+  if (!entry || entry.kind !== 'image' || !entry.imageDataUrl) return null
+  const now = new Date()
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const fileName = `FlowDesk-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`
+  const defaultPath = join(app.getPath('desktop'), fileName)
+  try {
+    const result = await dialog.showSaveDialog(window, {
+      title: '保存剪贴板图片',
+      defaultPath,
+      filters: [{ name: 'PNG 图片', extensions: ['png'] }]
+    })
+    if (result.canceled || !result.filePath) return null
+    const png = nativeImage.createFromDataURL(entry.imageDataUrl).toPNG()
+    await fs.writeFile(result.filePath, png)
+    return result.filePath
+  } catch {
+    return null
+  }
 }
 
 export async function pasteClipboardEntry(id: string, window: BrowserWindow) {
